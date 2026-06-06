@@ -456,14 +456,20 @@ def main() -> None:
         q0 = _ensure_joint_matrix_n6(ep0["joint_positions"], "joint_positions")
         dq0 = _ensure_joint_matrix_n6(ep0["joint_velocities"], "joint_velocities")
 
-        # wrist_rgb_images: (N, H, W, 3)
-        if wrist_rgb0.ndim != 4 or wrist_rgb0.shape[-1] != 3:
-            raise ValueError(f"Expected wrist_rgb_images shape (N,H,W,3). Got: {wrist_rgb0.shape}")
-        if overhead_rgb0.ndim != 4 or overhead_rgb0.shape[-1] != 3:
-            raise ValueError(f"Expected overhead_rgb_images shape (N,H,W,3). Got: {overhead_rgb0.shape}")
+        if use_front and (wrist_rgb0.ndim != 4 or wrist_rgb0.shape[-1] != 3):
+            raise ValueError(
+                f"Expected wrist_rgb_images shape (N,H,W,3). Got: {wrist_rgb0.shape}"
+            )
+        if use_overhead and (overhead_rgb0.ndim != 4 or overhead_rgb0.shape[-1] != 3):
+            raise ValueError(
+                f"Expected overhead_rgb_images shape (N,H,W,3). Got: {overhead_rgb0.shape}"
+            )
 
-        h, w = int(wrist_rgb0.shape[1]), int(wrist_rgb0.shape[2])
-        if (h, w) != (int(overhead_rgb0.shape[1]), int(overhead_rgb0.shape[2])):
+        selected_rgb0 = wrist_rgb0 if use_front else overhead_rgb0
+        h, w = int(selected_rgb0.shape[1]), int(selected_rgb0.shape[2])
+        if use_front and use_overhead and (
+            (h, w) != (int(overhead_rgb0.shape[1]), int(overhead_rgb0.shape[2]))
+        ):
             raise ValueError(
                 "wrist_rgb_images and overhead_rgb_images must share (H,W). "
                 f"Got wrist={(wrist_rgb0.shape[1], wrist_rgb0.shape[2])} overhead={(overhead_rgb0.shape[1], overhead_rgb0.shape[2])}"

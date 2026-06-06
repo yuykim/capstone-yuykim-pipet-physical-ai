@@ -257,9 +257,9 @@ float32 temperature # 온도 (°C)
 | `task_name` | () | str | 작업 metadata, 예: `remove`, `insert` |
 | `joint_positions` | (N, 6) | float32 | Indy7 관절 각도 (rad) |
 | `joint_velocities` | (N, 6) | float32 | Indy7 관절 속도 (rad/s) |
-| `wrist_rgb_images` | (N, 480, 640, 3) | uint8 | 손목 카메라 RGB 이미지 |
+| `wrist_rgb_images` | (N, H, W, 3) | uint8 | 손목 RGB. 비활성 시 (N, 0, 0, 3) |
 | `wrist_depth_images` | (N, 480, 640) | uint16 | 손목 카메라 Depth 이미지 (mm) |
-| `overhead_rgb_images` | (N, 480, 640, 3) | uint8 | 오버헤드 카메라 RGB 이미지 |
+| `overhead_rgb_images` | (N, H, W, 3) | uint8 | 오버헤드 RGB. 비활성 시 (N, 0, 0, 3) |
 | `overhead_depth_images` | (N, 480, 640) | uint16 | 오버헤드 카메라 Depth 이미지 (mm) |
 | `gripper_actions` | (N,) | int8 | 그리퍼 모드: 0=유지 / 1=잡기 / 2=펴기 / 3=파이펫 누르기 / 4=엄지 펴기(release) |
 | `final_gripper_action` | () | int8 | 마지막 그리퍼 mode |

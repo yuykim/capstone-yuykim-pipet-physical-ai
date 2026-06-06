@@ -155,25 +155,43 @@ class DataCollectorNode(Node):
             self._ee_pose_cb, 10
         )
 
-        # Synchronized subscribers (3-topic sync: joint + 2x RGB; depth dropped)
-        self.joint_sub = message_filters.Subscriber(
-            self, JointState, '/joint_states'
-        )
-        self.wrist_rgb_sub = message_filters.Subscriber(
-            self, Image, '/wrist_camera/camera/color/image_raw'
-        )
-        self.overhead_rgb_sub = message_filters.Subscriber(
-            self, Image, '/overhead_camera/camera/color/image_raw'
-        )
+        # camera_setup 에 따라 동기화 토픽 구성을 정한다.
+        #   'wrist+overhead_rgb' (기본) : joint + wrist + overhead 3토픽 (카메라 2대)
+        #   'overhead_rgb'              : joint + overhead 2토픽 (오버헤드 1대만)
+        #   'wrist_rgb'                 : joint + wrist 2토픽 (손목 1대만)
+        self.use_wrist = 'wrist' in self.camera_setup
+        self.use_overhead = 'overhead' in self.camera_setup
+        if not (self.use_wrist or self.use_overhead):
+            self.get_logger().warn(
+                f"camera_setup='{self.camera_setup}' 에 카메라가 없어 'wrist+overhead_rgb'로 대체합니다."
+            )
+            self.camera_setup = 'wrist+overhead_rgb'
+            self.use_wrist = self.use_overhead = True
+
+        self.joint_sub = message_filters.Subscriber(self, JointState, '/joint_states')
+        sync_subs = [self.joint_sub]
+        if self.use_wrist:
+            self.wrist_rgb_sub = message_filters.Subscriber(
+                self, Image, '/wrist_camera/camera/color/image_raw'
+            )
+            sync_subs.append(self.wrist_rgb_sub)
+        if self.use_overhead:
+            self.overhead_rgb_sub = message_filters.Subscriber(
+                self, Image, '/overhead_camera/camera/color/image_raw'
+            )
+            sync_subs.append(self.overhead_rgb_sub)
 
         self.sync = message_filters.ApproximateTimeSynchronizer(
-            [self.joint_sub, self.wrist_rgb_sub, self.overhead_rgb_sub],
+            sync_subs,
             queue_size=10,
             slop=sync_slop,
         )
         self.sync.registerCallback(self._sync_callback)
 
-        self.get_logger().info('DataCollectorNode initialized (3-topic sync + gripper/ee_pose cache)')
+        self.get_logger().info(
+            f'DataCollectorNode initialized ({len(sync_subs)}-topic sync, '
+            f"camera_setup='{self.camera_setup}', wrist={self.use_wrist}, overhead={self.use_overhead})"
+        )
 
     @staticmethod
     def _sanitize_task_name(value: str) -> str:
@@ -311,14 +329,21 @@ class DataCollectorNode(Node):
 
     # -- Synchronized callback --
 
-    def _sync_callback(
-        self,
-        joint_msg: JointState,
-        wrist_rgb_msg: Image,
-        overhead_rgb_msg: Image,
-    ):
+    def _sync_callback(self, *msgs):
+        # 등록된 구독자 순서대로 메시지가 온다: joint, [wrist], [overhead].
         if not self.is_recording:
             return
+
+        joint_msg: JointState = msgs[0]
+        idx = 1
+        wrist_rgb_msg = None
+        overhead_rgb_msg = None
+        if self.use_wrist:
+            wrist_rgb_msg = msgs[idx]
+            idx += 1
+        if self.use_overhead:
+            overhead_rgb_msg = msgs[idx]
+            idx += 1
 
         current_time = self.get_clock().now().nanoseconds / 1e9
         relative_time = current_time - self.recording_start_time
@@ -326,25 +351,29 @@ class DataCollectorNode(Node):
         # Joint data
         if not self.joint_names:
             self.joint_names = list(joint_msg.name)
+
+        # Camera (RGB only) — 활성 카메라만 변환. 실패 시 joint도 추가하지 않는다.
+        wrist_rgb = overhead_rgb = None
+        if self.use_wrist:
+            try:
+                wrist_rgb = self.cv_bridge.imgmsg_to_cv2(wrist_rgb_msg, desired_encoding='rgb8')
+            except Exception as e:
+                self.get_logger().error(f'Wrist RGB conversion failed: {e}')
+                return
+        if self.use_overhead:
+            try:
+                overhead_rgb = self.cv_bridge.imgmsg_to_cv2(overhead_rgb_msg, desired_encoding='rgb8')
+            except Exception as e:
+                self.get_logger().error(f'Overhead RGB conversion failed: {e}')
+                return
+
         self.timestamps.append(relative_time)
         self.joint_positions.append(list(joint_msg.position))
         self.joint_velocities.append(list(joint_msg.velocity))
-
-        # Wrist camera (RGB only)
-        try:
-            wrist_rgb = self.cv_bridge.imgmsg_to_cv2(wrist_rgb_msg, desired_encoding='rgb8')
+        if wrist_rgb is not None:
             self.wrist_rgb_images.append(wrist_rgb)
-        except Exception as e:
-            self.get_logger().error(f'Wrist RGB conversion failed: {e}')
-            return
-
-        # Overhead camera (RGB only)
-        try:
-            overhead_rgb = self.cv_bridge.imgmsg_to_cv2(overhead_rgb_msg, desired_encoding='rgb8')
+        if overhead_rgb is not None:
             self.overhead_rgb_images.append(overhead_rgb)
-        except Exception as e:
-            self.get_logger().error(f'Overhead RGB conversion failed: {e}')
-            return
 
         # Gripper action mode
         self.gripper_actions.append(self._current_gripper_action)
@@ -406,6 +435,17 @@ class DataCollectorNode(Node):
         filepath = os.path.join(save_dir, filename)
         final_gripper_action = int(self.gripper_actions[-1]) if self.gripper_actions else 0
         quality_warnings = self._episode_quality_warnings(task_name)
+        sample_count = len(self.timestamps)
+        wrist_rgb_images = (
+            np.array(self.wrist_rgb_images, dtype=np.uint8)
+            if self.use_wrist
+            else np.empty((sample_count, 0, 0, 3), dtype=np.uint8)
+        )
+        overhead_rgb_images = (
+            np.array(self.overhead_rgb_images, dtype=np.uint8)
+            if self.use_overhead
+            else np.empty((sample_count, 0, 0, 3), dtype=np.uint8)
+        )
 
         np.savez_compressed(
             filepath,
@@ -417,8 +457,8 @@ class DataCollectorNode(Node):
             joint_positions=np.array(self.joint_positions, dtype=np.float32),
             joint_velocities=np.array(self.joint_velocities, dtype=np.float32),
             ee_poses=np.array(self.ee_poses, dtype=np.float32),
-            wrist_rgb_images=np.array(self.wrist_rgb_images, dtype=np.uint8),
-            overhead_rgb_images=np.array(self.overhead_rgb_images, dtype=np.uint8),
+            wrist_rgb_images=wrist_rgb_images,
+            overhead_rgb_images=overhead_rgb_images,
             gripper_actions=np.array(self.gripper_actions, dtype=np.int8),
             final_gripper_action=np.array(final_gripper_action, dtype=np.int8),
             quality_warnings=np.array(quality_warnings, dtype=str),

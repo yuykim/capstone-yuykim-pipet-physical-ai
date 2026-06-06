@@ -2264,3 +2264,13 @@ ros2 run pipet_system_teleop xbox_servo_node \
   - A/B/X/Y: grasp/open/press/release.
 - backend 재시작 후 `ros2 topic info /indy/teleop_pose -v`의 subscription
   count가 `1`이어야 Xbox Indy7 명령 경로가 연결된 상태다.
+
+### 단일 RealSense 수집의 NPZ/변환 호환성 보완
+
+- `camera_setup:=overhead_rgb` 또는 `camera_setup:=wrist_rgb`에서 활성 카메라와
+  joint state만 동기화하도록 launch와 collector를 구성했다.
+- 비활성 카메라 배열은 NPZ 키를 제거하지 않고 `(N, 0, 0, 3)` `uint8`로
+  저장해 키와 frame 축 계약을 유지한다.
+- LeRobot 변환기는 `--cameras`로 선택한 카메라만 shape 검사와 해상도 결정에
+  사용하도록 수정했다. 따라서 overhead 단독 episode는
+  `--cameras overhead_only`로 변환할 수 있다.

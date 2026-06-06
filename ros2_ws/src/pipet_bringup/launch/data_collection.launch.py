@@ -21,7 +21,7 @@ from launch.actions import (
     IncludeLaunchDescription,
 )
 from launch.conditions import IfCondition
-from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, PythonExpression
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
@@ -54,6 +54,10 @@ def generate_launch_description():
     camera_fps_arg = DeclareLaunchArgument(
         'camera_fps', default_value='15',
         description='RealSense camera FPS',
+    )
+    camera_setup_arg = DeclareLaunchArgument(
+        'camera_setup', default_value='wrist+overhead_rgb',
+        description="카메라 구성: 'wrist+overhead_rgb'(2대) | 'overhead_rgb'(오버헤드 1대) | 'wrist_rgb'(손목 1대)",
     )
     enable_cartesian_servo_arg = DeclareLaunchArgument(
         'enable_cartesian_servo',
@@ -110,6 +114,11 @@ def generate_launch_description():
 
     # -- 3. RealSense D435 Cameras --
 
+    camera_setup = LaunchConfiguration('camera_setup')
+    # camera_setup 문자열에 'wrist'/'overhead' 포함 여부로 각 카메라 노드를 켠다.
+    wrist_enabled = PythonExpression(["'wrist' in '", camera_setup, "'"])
+    overhead_enabled = PythonExpression(["'overhead' in '", camera_setup, "'"])
+
     # Wrist camera (mounted on robot arm endpoint)
     wrist_camera_node = Node(
         package='realsense2_camera',
@@ -117,6 +126,7 @@ def generate_launch_description():
         name='camera',
         namespace='wrist_camera',
         output='screen',
+        condition=IfCondition(wrist_enabled),
         parameters=[{
             'serial_no': '_844212071939',
             'enable_color': True,
@@ -137,6 +147,7 @@ def generate_launch_description():
         name='camera',
         namespace='overhead_camera',
         output='screen',
+        condition=IfCondition(overhead_enabled),
         parameters=[{
             'serial_no': '_317222074298',
             'enable_color': True,
@@ -175,6 +186,7 @@ def generate_launch_description():
         parameters=[{
             'output_dir': LaunchConfiguration('output_dir'),
             'sync_slop': 1.0,
+            'camera_setup': camera_setup,
         }],
     )
 
@@ -185,6 +197,7 @@ def generate_launch_description():
         use_mock_mark7_arg,
         output_dir_arg,
         camera_fps_arg,
+        camera_setup_arg,
         enable_cartesian_servo_arg,
         indy_driver_launch,
         moveit_servo_launch,

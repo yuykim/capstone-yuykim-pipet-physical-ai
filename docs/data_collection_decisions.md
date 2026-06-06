@@ -40,8 +40,8 @@ episodes/insert/success/episode_YYYYMMDD_HHMMSS_insert_success.npz
 | `joint_positions` | `(N, 6)` | `float32` | Indy7 관절 위치, rad |
 | `joint_velocities` | `(N, 6)` | `float32` | Indy7 관절 속도 |
 | `ee_poses` | `(N, 6)` | `float32` | TCP pose: `[x_mm, y_mm, z_mm, rx_deg, ry_deg, rz_deg]` |
-| `wrist_rgb_images` | `(N, H, W, 3)` | `uint8` | 손목 카메라 RGB |
-| `overhead_rgb_images` | `(N, H, W, 3)` | `uint8` | 오버헤드 카메라 RGB |
+| `wrist_rgb_images` | `(N, H, W, 3)` | `uint8` | 손목 카메라 RGB. 비활성 시 `(N, 0, 0, 3)` |
+| `overhead_rgb_images` | `(N, H, W, 3)` | `uint8` | 오버헤드 카메라 RGB. 비활성 시 `(N, 0, 0, 3)` |
 | `gripper_actions` | `(N,)` | `int8` | 그리퍼 mode |
 | `final_gripper_action` | `()` | `int8` | 마지막 그리퍼 mode |
 | `quality_warnings` | `(M,)` | `str` | 마지막 그리퍼 상태 점검 경고 |
