@@ -40,7 +40,7 @@ source run_scripts/00_env_ros.sh
 
 ### 데이터 수집
 
-#### `10_data_collection_backend.sh [indy_ip] [mark7_port]`
+#### `10_data_collection_backend.sh [indy_ip] [mark7_port] [camera_setup]`
 
 Indy7, Mark7, RealSense, data collector를 포함한 데이터 수집 backend를 실행합니다.
 
@@ -48,19 +48,20 @@ Indy7, Mark7, RealSense, data collector를 포함한 데이터 수집 backend를
 
 ```text
 indy_ip=192.168.1.10
-mark7_port=/dev/ttyACM0
+mark7_port=/dev/serial/by-id/usb-Arduino_LLC_Arduino_Micro-if00
+camera_setup=overhead_rgb
 ```
 
 예시:
 
 ```bash
 ./run_scripts/10_data_collection_backend.sh
-./run_scripts/10_data_collection_backend.sh 192.168.1.10 /dev/ttyACM0
+./run_scripts/10_data_collection_backend.sh 192.168.1.10 /dev/ttyACM1 overhead_rgb
 ```
 
 #### `11_data_collection_teleop.sh`
 
-통합 텔레옵 노드를 실행합니다. backend와 별도 터미널에서 실행합니다.
+Xbox controller 텔레옵 노드를 실행합니다. backend와 별도 터미널에서 실행합니다.
 
 ```bash
 ./run_scripts/11_data_collection_teleop.sh

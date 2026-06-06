@@ -197,6 +197,17 @@ export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 `00_env_ros.sh`는 Conda base가 활성화되어 있어도 Jazzy와 호환되는
 `/usr/bin/python3`(3.12)를 우선하도록 `PATH`를 정리한다.
 
+현재 사용자 셸에는 다음 실행 alias를 사용한다.
+
+```bash
+control_backend  # Indy7 + Mark7 + overhead camera + collector
+control          # Xbox controller teleop
+```
+
+alias 설정을 변경한 직후 현재 터미널에 반영하려면 `source ~/.bash_aliases`를
+실행한다. backend는 Mark7 권한을 위해 내부적으로 `sg dialout` 세션에서
+실행된다.
+
 ### Mark7 권한 및 현재 장치 확인
 
 ```bash

@@ -2274,3 +2274,11 @@ ros2 run pipet_system_teleop xbox_servo_node \
 - LeRobot 변환기는 `--cameras`로 선택한 카메라만 shape 검사와 해상도 결정에
   사용하도록 수정했다. 따라서 overhead 단독 episode는
   `--cameras overhead_only`로 변환할 수 있다.
+
+### 데이터 수집 실행 alias 추가
+
+- `control_backend`: `sg dialout` 세션에서 데이터 수집 backend를 실행한다.
+- `control`: 별도 터미널에서 Xbox controller teleop을 실행한다.
+- backend 스크립트는 Mark7의 안정적인 `/dev/serial/by-id/` 링크를 우선하고,
+  링크가 없으면 `/dev/ttyACM*`를 탐색한다.
+- 현재 기본 구성은 Indy7 `192.168.1.10`, Mark7, overhead RGB 카메라다.
