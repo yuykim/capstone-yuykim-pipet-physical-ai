@@ -2210,3 +2210,57 @@ sudo usermod -aG dialout "$USER"
 - 단독 `LB/RB` 입력에 연결돼 있던 Indy7 `rz` 회전 명령을 제거했다.
 - `LB/RB`는 단독으로 로봇 이동 명령을 만들지 않는다.
 - 기존 `BACK+LB/RB` 속도 조절 조합은 유지했다.
+
+### 2026-06-06 데이터 수집 시스템 현재 운영 상태
+
+- 현재 워크스테이션은 Ubuntu 24.04, ROS2 Jazzy 환경이다. 저장소의 기존
+  Ubuntu 22.04/ROS2 Humble 구성을 Jazzy에서도 실행할 수 있도록 환경 및
+  launch 호환 수정이 적용돼 있다.
+- 확인된 구성:
+  - Indy7: `192.168.1.10`, driver 연결 및 joint state 수신 확인.
+  - Mark7: 현재 `/dev/ttyACM1`, hardware 통신 및 controller 활성화 확인.
+  - RealSense: 오버헤드 RGB 카메라를 약 30Hz로 사용.
+  - Xbox: 입력, Mark7 gripper 명령, Indy7 상대 task pose 명령 경로 확인.
+- `/dev/ttyACM*` 번호는 USB 재연결 후 바뀔 수 있으므로 실행 전에
+  `ls -l /dev/ttyACM*`로 확인한다. 현재 로그인 세션의 `id`에는 아직
+  `dialout`이 없으므로, 로그아웃/로그인 전까지 backend는 `sg dialout`으로
+  실행해야 한다.
+
+현재 backend 실행:
+
+```bash
+cd /home/sirlab/WORKSPACE/capstone-yuykim/capstone-yuykim-pipet-physical-ai
+
+sg dialout -c 'bash -lc "
+cd /home/sirlab/WORKSPACE/capstone-yuykim/capstone-yuykim-pipet-physical-ai
+source run_scripts/00_env_ros.sh
+ros2 launch pipet_bringup data_collection.launch.py \
+  indy_ip:=192.168.1.10 \
+  mark7_port:=/dev/ttyACM1 \
+  camera_setup:=overhead_rgb
+"'
+```
+
+별도 터미널에서 Xbox controller 실행:
+
+```bash
+cd /home/sirlab/WORKSPACE/capstone-yuykim/capstone-yuykim-pipet-physical-ai
+source run_scripts/00_env_ros.sh
+ros2 run pipet_system_teleop xbox_servo_node \
+  --ros-args -p debug_input:=false
+```
+
+- `debug_input:=true`는 입력 이벤트를 로그로 보여주는 진단 옵션이며 로봇
+  이동을 활성화하는 옵션이 아니다.
+- backend launch 터미널에서 `Ctrl+C`를 누르면 해당 launch가 관리하는
+  Indy7, Mark7, camera, collector 프로세스가 함께 종료되는 것이 정상이다.
+  Xbox 노드는 별도 터미널에서 실행해 각각 독립적으로 종료한다.
+- 현재 Xbox 이동 매핑:
+  - D-pad: x/y 이동.
+  - LT/RT: z 이동.
+  - 오른쪽 스틱: rx/ry 회전.
+  - 단독 LB/RB: 이동 없음.
+  - `BACK+LB/RB`: 속도 감소/증가.
+  - A/B/X/Y: grasp/open/press/release.
+- backend 재시작 후 `ros2 topic info /indy/teleop_pose -v`의 subscription
+  count가 `1`이어야 Xbox Indy7 명령 경로가 연결된 상태다.
