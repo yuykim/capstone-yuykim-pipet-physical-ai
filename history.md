@@ -2187,3 +2187,20 @@ sudo usermod -aG dialout "$USER"
     발생하지 않았다.
   - `sg dialout` 세션에서는 실제 Mark7 포트 open, Reset, Rx packet 수신,
     두 controller 활성화가 모두 성공했다.
+
+### Xbox 입력은 보이지만 Indy7이 움직이지 않는 문제
+
+- `xbox_servo_node`의 `debug_input=true` 로그에서는 D-pad 입력이 정상으로
+  확인됐고 `/indy/teleop_pose` publisher도 존재했지만 subscriber count가
+  `0`이었다.
+- 원인은 워크스테이션 이전 때 Indy ROS2 서브모듈을 업스트림
+  `humble-indyDCP3` 브랜치로 다시 받은 과정에서, 이전 로컬 커밋에 있던
+  movetelel 인터페이스 패치가 사라진 것이다. 그리퍼는 별도 Mark7 서비스
+  경로를 사용하므로 정상 동작했지만 Indy 명령은 아무도 받지 않았다.
+- Indy 드라이버에 다음 인터페이스를 복구했다.
+  - `/indy/teleop_pose` 구독: task-relative 모드에서 `movetelel_rel()` 호출.
+  - `/indy/teleop_joint` 구독: joint-relative 모드에서 `movetelej_rel()` 호출.
+  - `/indy/ee_pose` 발행: `get_control_data()['p']`의
+    `[x_mm, y_mm, z_mm, rx_deg, ry_deg, rz_deg]`를 20Hz로 발행.
+- 메시지 길이와 현재 teleop 모드를 검사해 다른 모드의 명령이 우발적으로
+  실행되지 않게 했다.
