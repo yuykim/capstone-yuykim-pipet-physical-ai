@@ -12,7 +12,7 @@ ROS Humble은 Python 3.10, LeRobot 0.5.x는 Python 3.12+ 이라 기본은 ZMQ �
   터미널 B:
     ros2 launch pipet_bringup inference.launch.py indy_ip:=192.168.1.10 autonomy_enabled:=true
 
-관측: /joint_states 6축 + 손목/오버헤드 RGB(+depth).
+관측: /joint_states 6축 + camera_setup으로 선택한 RGB(+depth).
 액션: 기본 joint 모드는 delta_q(6) + gripper 0~4.
   control_mode=cartesian 이면 observation.state를 [q,dq,ee_pose]로 맞추고,
   delta_ee_pose(6) + gripper 0~4 로 해석하고
@@ -91,6 +91,17 @@ def _depth_to_u8_rgb(depth_hw: np.ndarray) -> np.ndarray:
     return np.repeat(out_u8[..., None], 3, axis=2)
 
 
+def _find_fk_module_path() -> Optional[Path]:
+    relative_path = Path(
+        "ai/data_conversion/npz_to_lerobot/indy7_tcp_fk.py"
+    )
+    for parent in Path(__file__).resolve().parents:
+        candidate = parent / relative_path
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 # NPZ / convert.py 와 동일한 그리퍼 디스크리트 코드
 GRIP_HOLD = 0
 GRIP_GRASP = 1
@@ -111,6 +122,8 @@ class InferenceNode(Node):
         self.declare_parameter("device", "cuda")
         self.declare_parameter("inference_hz", 20.0)
         self.declare_parameter("sync_slop", 0.08)
+        self.declare_parameter("camera_setup", "wrist+overhead_rgb")
+        self.declare_parameter("use_depth", True)
         self.declare_parameter("control_mode", "joint")
         self.declare_parameter("trajectory_topic", "/joint_trajectory_controller/joint_trajectory")
         self.declare_parameter("cartesian_pose_topic", "/indy/teleop_pose")
@@ -120,6 +133,7 @@ class InferenceNode(Node):
             "max_joint_speed_rad_s",
             0.0,
         )
+        self.declare_parameter("max_motion_from_start_rad", 0.25)
         self.declare_parameter("max_delta_mm", 2.0)
         self.declare_parameter("max_delta_deg", 2.0)
         self.declare_parameter("max_cartesian_speed_mm_s", 0.0)
@@ -185,6 +199,18 @@ class InferenceNode(Node):
         device = self.get_parameter("device").get_parameter_value().string_value
         inference_hz = self.get_parameter("inference_hz").get_parameter_value().double_value
         sync_slop = self.get_parameter("sync_slop").get_parameter_value().double_value
+        camera_setup = (
+            self.get_parameter("camera_setup").get_parameter_value().string_value.strip().lower()
+        )
+        self._use_wrist = "wrist" in camera_setup
+        self._use_overhead = "overhead" in camera_setup
+        self._use_depth = bool(
+            self.get_parameter("use_depth").get_parameter_value().bool_value
+        )
+        if not (self._use_wrist or self._use_overhead):
+            raise ValueError(
+                f"camera_setup={camera_setup!r} must include 'wrist' or 'overhead'"
+            )
         control_mode = (
             self.get_parameter("control_mode").get_parameter_value().string_value.strip().lower()
         )
@@ -202,6 +228,14 @@ class InferenceNode(Node):
         self._max_delta = float(self.get_parameter("max_delta_rad").get_parameter_value().double_value)
         self._max_joint_speed = float(
             self.get_parameter("max_joint_speed_rad_s").get_parameter_value().double_value
+        )
+        self._max_motion_from_start = max(
+            0.0,
+            float(
+                self.get_parameter("max_motion_from_start_rad")
+                .get_parameter_value()
+                .double_value
+            ),
         )
         self._max_cart_delta_mm = float(
             self.get_parameter("max_delta_mm").get_parameter_value().double_value
@@ -301,6 +335,8 @@ class InferenceNode(Node):
         self._ee_warn_last_ns = 0
         self._ee6_warn_last_ns = 0
         self._tick_count = 0
+        self._obs_summary_logged = False
+        self._motion_limit_tripped = False
         self._indy_prep_done = False
         self._indy_prep_pending = False
         self._indy_prep_enabled = bool(
@@ -373,7 +409,11 @@ class InferenceNode(Node):
                 self.get_logger().error(f"모델 로드 실패: {e}")
                 return
 
-        if self._state_target_dim >= 26:
+        needs_ee_pose7 = (
+            self._control_mode != "cartesian"
+            and (self._state_target_dim == 20 or self._state_target_dim >= 26)
+        )
+        if needs_ee_pose7:
             self._use_tf_ee = bool(
                 self.get_parameter("use_tf_ee_pose").get_parameter_value().bool_value
             )
@@ -395,19 +435,17 @@ class InferenceNode(Node):
                 self._tf_buffer = tf2_ros.Buffer(cache_time=RclDuration(seconds=60.0))
                 self._tf_listener = tf2_ros.TransformListener(self._tf_buffer, self, spin_thread=True)
                 self.get_logger().info(
-                    f"ee_pose(26D): TF lookup {self._ee_tf_parent} <- {self._ee_tf_child} "
+                    f"ee_pose({self._state_target_dim}D): "
+                    f"TF lookup {self._ee_tf_parent} <- {self._ee_tf_child} "
                     f"(Pinocchio fallback={'yes' if fk_path else 'no'})"
                 )
             if fk_path:
-                fk_mod_path = (
-                    Path(__file__).resolve().parents[3]
-                    / "ai"
-                    / "data_conversion"
-                    / "npz_to_lerobot"
-                    / "indy7_tcp_fk.py"
-                )
-                if not fk_mod_path.is_file():
-                    self.get_logger().error(f"indy7_tcp_fk.py 없음: {fk_mod_path}")
+                fk_mod_path = _find_fk_module_path()
+                if fk_mod_path is None:
+                    self.get_logger().error(
+                        "저장소에서 ai/data_conversion/npz_to_lerobot/"
+                        "indy7_tcp_fk.py를 찾지 못했습니다."
+                    )
                 else:
                     try:
                         spec = importlib.util.spec_from_file_location("indy7_tcp_fk", str(fk_mod_path))
@@ -421,33 +459,36 @@ class InferenceNode(Node):
                         self.get_logger().error(f"Pinocchio FK 초기화 실패: {e}")
             if not self._use_tf_ee and self._fk is None:
                 self.get_logger().warn(
-                    "state_target_dim>=26 인데 use_tf_ee_pose=false 이고 fk_urdf_path가 비어 있음. "
+                    "extended state인데 use_tf_ee_pose=false 이고 fk_urdf_path가 비어 있음. "
                     "ee_pose(7)는 0으로 남습니다."
                 )
 
         qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE)
         self.create_subscription(Float64MultiArray, ee_pose_topic, self._ee_pose6_cb, qos)
         self.joint_sub = message_filters.Subscriber(self, JointState, "/joint_states")
-        self.wrist_rgb_sub = message_filters.Subscriber(
-            self, Image, "/wrist_camera/camera/color/image_raw"
-        )
-        self.wrist_depth_sub = message_filters.Subscriber(
-            self, Image, "/wrist_camera/camera/aligned_depth_to_color/image_raw"
-        )
-        self.overhead_rgb_sub = message_filters.Subscriber(
-            self, Image, "/overhead_camera/camera/color/image_raw"
-        )
-        self.overhead_depth_sub = message_filters.Subscriber(
-            self, Image, "/overhead_camera/camera/aligned_depth_to_color/image_raw"
-        )
+        sync_subs = [self.joint_sub]
+        if self._use_wrist:
+            self.wrist_rgb_sub = message_filters.Subscriber(
+                self, Image, "/wrist_camera/camera/color/image_raw"
+            )
+            sync_subs.append(self.wrist_rgb_sub)
+            if self._use_depth:
+                self.wrist_depth_sub = message_filters.Subscriber(
+                    self, Image, "/wrist_camera/camera/aligned_depth_to_color/image_raw"
+                )
+                sync_subs.append(self.wrist_depth_sub)
+        if self._use_overhead:
+            self.overhead_rgb_sub = message_filters.Subscriber(
+                self, Image, "/overhead_camera/camera/color/image_raw"
+            )
+            sync_subs.append(self.overhead_rgb_sub)
+            if self._use_depth:
+                self.overhead_depth_sub = message_filters.Subscriber(
+                    self, Image, "/overhead_camera/camera/aligned_depth_to_color/image_raw"
+                )
+                sync_subs.append(self.overhead_depth_sub)
         self.sync = message_filters.ApproximateTimeSynchronizer(
-            [
-                self.joint_sub,
-                self.wrist_rgb_sub,
-                self.wrist_depth_sub,
-                self.overhead_rgb_sub,
-                self.overhead_depth_sub,
-            ],
+            sync_subs,
             queue_size=10,
             slop=sync_slop,
         )
@@ -485,14 +526,17 @@ class InferenceNode(Node):
         else:
             extra += (
                 f" | max_delta_rad={self._max_delta} | "
-                f"max_joint_speed_rad_s={self._max_joint_speed}"
+                f"max_joint_speed_rad_s={self._max_joint_speed} | "
+                f"max_motion_from_start_rad={self._max_motion_from_start}"
             )
             output_topic = f"trajectory_topic={trajectory_topic}"
         if self._img_resize_hw is not None:
             extra += f" | image_resize={self._img_resize_hw[0]}x{self._img_resize_hw[1]}"
         self.get_logger().info(
             f"추론 {inference_hz}Hz | zmq={use_zmq} | autonomy_enabled={self._autonomy_enabled} | "
-            f"dry_run={self._dry_run} | control_mode={self._control_mode} | {output_topic} | {extra}"
+            f"dry_run={self._dry_run} | control_mode={self._control_mode} | "
+            f"camera_setup={camera_setup} | use_depth={self._use_depth} | "
+            f"{output_topic} | {extra}"
         )
 
     def _lookup_ee_pose7(self, q: np.ndarray) -> Optional[np.ndarray]:
@@ -529,32 +573,45 @@ class InferenceNode(Node):
         if len(msg.data) >= 6:
             self._latest_ee_pose6 = np.asarray(list(msg.data[:6]), dtype=np.float32)
 
-    def _sync_callback(
-        self,
-        joint_msg: JointState,
-        wrist_rgb_msg: Image,
-        wrist_depth_msg: Image,
-        overhead_rgb_msg: Image,
-        overhead_depth_msg: Image,
-    ) -> None:
+    def _sync_callback(self, *msgs) -> None:
+        joint_msg: JointState = msgs[0]
+        index = 1
+        image_msgs = {}
+        if self._use_wrist:
+            image_msgs["observation.images.front"] = msgs[index]
+            index += 1
+            if self._use_depth:
+                image_msgs["observation.images.front_depth"] = msgs[index]
+                index += 1
+        if self._use_overhead:
+            image_msgs["observation.images.overhead"] = msgs[index]
+            index += 1
+            if self._use_depth:
+                image_msgs["observation.images.overhead_depth"] = msgs[index]
+
         if len(joint_msg.name) >= 6:
             self._joint_names = list(joint_msg.name[:6])
         elif not self._joint_names:
             self._joint_names = [f"joint{i}" for i in range(6)]
 
         try:
-            wrist_rgb = self._cv_bridge.imgmsg_to_cv2(wrist_rgb_msg, desired_encoding="rgb8")
-            overhead_rgb = self._cv_bridge.imgmsg_to_cv2(overhead_rgb_msg, desired_encoding="rgb8")
-            wrist_depth = self._cv_bridge.imgmsg_to_cv2(wrist_depth_msg, desired_encoding="passthrough")
-            overhead_depth = self._cv_bridge.imgmsg_to_cv2(overhead_depth_msg, desired_encoding="passthrough")
+            images = {}
+            for key, msg in image_msgs.items():
+                if key.endswith("_depth"):
+                    image = self._cv_bridge.imgmsg_to_cv2(
+                        msg, desired_encoding="passthrough"
+                    )
+                    image = _depth_to_u8_rgb(image)
+                else:
+                    image = self._cv_bridge.imgmsg_to_cv2(
+                        msg, desired_encoding="rgb8"
+                    )
+                images[key] = np.ascontiguousarray(
+                    self._resize_rgb_if_needed(image)
+                )
         except Exception as e:
             self.get_logger().error(f"이미지 변환 실패: {e}")
             return
-
-        wrist_rgb = self._resize_rgb_if_needed(wrist_rgb)
-        overhead_rgb = self._resize_rgb_if_needed(overhead_rgb)
-        wrist_depth_rgb = self._resize_rgb_if_needed(_depth_to_u8_rgb(wrist_depth))
-        overhead_depth_rgb = self._resize_rgb_if_needed(_depth_to_u8_rgb(overhead_depth))
 
         q = np.array(_joint_vec_to_six(joint_msg.position), dtype=np.float32)
         dq = np.array(_joint_vec_to_six(joint_msg.velocity), dtype=np.float32)
@@ -578,7 +635,27 @@ class InferenceNode(Node):
                     axis=0,
                 )
         else:
-            state_vec = np.concatenate([q, dq, tau], axis=0)
+            if self._state_target_dim == 20:
+                ee7 = self._lookup_ee_pose7(q)
+                if ee7 is None:
+                    ee7 = np.zeros((7,), dtype=np.float32)
+                    now_ns = self.get_clock().now().nanoseconds
+                    if now_ns - self._ee_warn_last_ns > 3_000_000_000:
+                        self._ee_warn_last_ns = now_ns
+                        self.get_logger().warn(
+                            "20D state의 ee_pose(7)를 TF 또는 Pinocchio로 얻지 못했습니다."
+                        )
+                state_vec = np.concatenate(
+                    [
+                        q,
+                        dq,
+                        ee7.astype(np.float32),
+                        np.array([float(self._last_grip_cmd)], dtype=np.float32),
+                    ],
+                    axis=0,
+                )
+            else:
+                state_vec = np.concatenate([q, dq, tau], axis=0)
         if self._state_target_dim > 0:
             cur_dim = int(state_vec.shape[0])
             if self._state_target_dim > cur_dim:
@@ -603,13 +680,20 @@ class InferenceNode(Node):
         elif self._control_mode != "cartesian" and int(state_vec.shape[0]) > 18:
             state_vec[-1] = float(self._last_grip_cmd)
 
-        obs = {
-            "observation.images.front": np.ascontiguousarray(wrist_rgb),
-            "observation.images.front_depth": np.ascontiguousarray(wrist_depth_rgb),
-            "observation.images.overhead": np.ascontiguousarray(overhead_rgb),
-            "observation.images.overhead_depth": np.ascontiguousarray(overhead_depth_rgb),
-            "observation.state": state_vec,
-        }
+        obs = {"observation.state": state_vec, **images}
+        if not self._obs_summary_logged:
+            image_shapes = {
+                key: tuple(value.shape)
+                for key, value in images.items()
+            }
+            ee_summary = ""
+            if self._state_target_dim == 20 and state_vec.shape[0] == 20:
+                ee_summary = f" | ee_pose7={state_vec[12:19].tolist()}"
+            self.get_logger().info(
+                f"첫 observation: state_shape={tuple(state_vec.shape)} "
+                f"images={image_shapes}{ee_summary}"
+            )
+            self._obs_summary_logged = True
         with self._obs_lock:
             self._latest_obs = obs
 
@@ -687,6 +771,9 @@ class InferenceNode(Node):
         if self._dry_run or not self._autonomy_enabled:
             return
 
+        if self._motion_limit_exceeded(q_now, delta, motion_from_start):
+            return
+
         if not self._prepare_indy_teleop_if_needed():
             return
 
@@ -695,6 +782,37 @@ class InferenceNode(Node):
         else:
             self._publish_joint_targets(q_now + delta)
         self._maybe_gripper_service(g_cmd)
+
+    def _motion_limit_exceeded(
+        self,
+        q_now: np.ndarray,
+        delta: np.ndarray,
+        motion_from_start: float,
+    ) -> bool:
+        if self._max_motion_from_start <= 0.0 or self._start_q is None:
+            return False
+
+        next_motion = motion_from_start
+        if self._control_mode == "joint":
+            next_motion = float(np.linalg.norm((q_now + delta) - self._start_q))
+
+        if (
+            motion_from_start < self._max_motion_from_start
+            and next_motion <= self._max_motion_from_start
+        ):
+            return False
+
+        self._autonomy_enabled = False
+        if not self._motion_limit_tripped:
+            self._motion_limit_tripped = True
+            self.get_logger().error(
+                "시작 자세 이동 한계 도달: "
+                f"current={motion_from_start:.4f}rad "
+                f"next={next_motion:.4f}rad "
+                f"limit={self._max_motion_from_start:.4f}rad. "
+                "자율 명령을 중지했습니다."
+            )
+        return True
 
     def _clip_joint_delta(self, raw6: np.ndarray) -> np.ndarray:
         delta = np.clip(np.asarray(raw6, dtype=np.float64), -self._max_delta, self._max_delta)

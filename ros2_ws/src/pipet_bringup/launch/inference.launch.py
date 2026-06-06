@@ -25,7 +25,8 @@ ROS Humble = Python 3.10, LeRobot conda = 3.12+ 이므로 추론은 별도 프�
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
-from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
+from launch.conditions import IfCondition
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, PythonExpression
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
@@ -58,6 +59,16 @@ def generate_launch_description():
     model_type_arg = DeclareLaunchArgument("model_type", default_value="lerobot")
     inference_hz_arg = DeclareLaunchArgument("inference_hz", default_value="20.0")
     sync_slop_arg = DeclareLaunchArgument("sync_slop", default_value="0.08")
+    camera_setup_arg = DeclareLaunchArgument(
+        "camera_setup",
+        default_value="wrist+overhead_rgb",
+        description="wrist+overhead_rgb, overhead_rgb, or wrist_rgb",
+    )
+    use_depth_arg = DeclareLaunchArgument(
+        "use_depth",
+        default_value="true",
+        description="Enable depth stream and include depth in model observations",
+    )
     control_mode_arg = DeclareLaunchArgument(
         "control_mode",
         default_value="joint",
@@ -108,6 +119,11 @@ def generate_launch_description():
         default_value="1.0",
         description="모델 action[:6]에 곱함. joint는 rad, cartesian은 mm/deg 출력에 적용.",
     )
+    max_delta_rad_arg = DeclareLaunchArgument(
+        "max_delta_rad",
+        default_value="0.25",
+        description="joint 모드 tick당 각 관절 delta 절대값 제한(rad).",
+    )
     grasp_delay_steps_arg = DeclareLaunchArgument(
         "grasp_delay_steps",
         default_value="0",
@@ -147,6 +163,11 @@ def generate_launch_description():
         "max_joint_speed_rad_s",
         default_value="0.0",
         description="관절 속도 상한(rad/s). 0이면 비활성. 활성 시 tick당 delta를 speed*dt로 추가 제한.",
+    )
+    max_motion_from_start_arg = DeclareLaunchArgument(
+        "max_motion_from_start_rad",
+        default_value="0.25",
+        description="시작 관절 자세 기준 6축 L2 이동 한계(rad). 0이면 비활성.",
     )
     max_delta_mm_arg = DeclareLaunchArgument(
         "max_delta_mm",
@@ -244,22 +265,29 @@ def generate_launch_description():
         }.items(),
     )
 
+    camera_setup = LaunchConfiguration("camera_setup")
+    use_depth = LaunchConfiguration("use_depth")
+    wrist_enabled = PythonExpression(["'wrist' in '", camera_setup, "'"])
+    overhead_enabled = PythonExpression(["'overhead' in '", camera_setup, "'"])
+
     wrist_camera_node = Node(
         package="realsense2_camera",
         executable="realsense2_camera_node",
         name="camera",
         namespace="wrist_camera",
         output="screen",
+        condition=IfCondition(wrist_enabled),
         parameters=[
             {
                 "serial_no": "_844212071939",
+                "initial_reset": True,
                 "enable_color": True,
-                "enable_depth": True,
+                "enable_depth": ParameterValue(use_depth, value_type=bool),
                 "enable_infra1": False,
                 "enable_infra2": False,
                 "enable_gyro": False,
                 "enable_accel": False,
-                "align_depth.enable": True,
+                "align_depth.enable": ParameterValue(use_depth, value_type=bool),
                 "pointcloud.enable": False,
             }
         ],
@@ -271,16 +299,18 @@ def generate_launch_description():
         name="camera",
         namespace="overhead_camera",
         output="screen",
+        condition=IfCondition(overhead_enabled),
         parameters=[
             {
                 "serial_no": "_317222074298",
+                "initial_reset": True,
                 "enable_color": True,
-                "enable_depth": True,
+                "enable_depth": ParameterValue(use_depth, value_type=bool),
                 "enable_infra1": False,
                 "enable_infra2": False,
                 "enable_gyro": False,
                 "enable_accel": False,
-                "align_depth.enable": True,
+                "align_depth.enable": ParameterValue(use_depth, value_type=bool),
                 "pointcloud.enable": False,
             }
         ],
@@ -313,6 +343,8 @@ def generate_launch_description():
                 "device": LaunchConfiguration("device"),
                 "inference_hz": LaunchConfiguration("inference_hz"),
                 "sync_slop": LaunchConfiguration("sync_slop"),
+                "camera_setup": camera_setup,
+                "use_depth": ParameterValue(use_depth, value_type=bool),
                 "control_mode": LaunchConfiguration("control_mode"),
                 "cartesian_pose_topic": LaunchConfiguration("cartesian_pose_topic"),
                 "dry_run": ParameterValue(LaunchConfiguration("dry_run"), value_type=bool),
@@ -333,6 +365,7 @@ def generate_launch_description():
                     LaunchConfiguration("indy_prep_task_teleop_code"), value_type=int
                 ),
                 "action_delta_scale": LaunchConfiguration("action_delta_scale"),
+                "max_delta_rad": LaunchConfiguration("max_delta_rad"),
                 "grasp_delay_steps": ParameterValue(
                     LaunchConfiguration("grasp_delay_steps"), value_type=int
                 ),
@@ -349,6 +382,9 @@ def generate_launch_description():
                     LaunchConfiguration("enable_gripper"), value_type=bool
                 ),
                 "max_joint_speed_rad_s": LaunchConfiguration("max_joint_speed_rad_s"),
+                "max_motion_from_start_rad": LaunchConfiguration(
+                    "max_motion_from_start_rad"
+                ),
                 "max_delta_mm": LaunchConfiguration("max_delta_mm"),
                 "max_delta_deg": LaunchConfiguration("max_delta_deg"),
                 "max_cartesian_speed_mm_s": LaunchConfiguration("max_cartesian_speed_mm_s"),
@@ -387,6 +423,8 @@ def generate_launch_description():
             model_type_arg,
             inference_hz_arg,
             sync_slop_arg,
+            camera_setup_arg,
+            use_depth_arg,
             control_mode_arg,
             cartesian_pose_topic_arg,
             dry_run_arg,
@@ -397,6 +435,7 @@ def generate_launch_description():
             indy_prep_joint_teleop_code_arg,
             indy_prep_task_teleop_code_arg,
             action_delta_scale_arg,
+            max_delta_rad_arg,
             grasp_delay_steps_arg,
             pre_grasp_delta_scale_arg,
             grasp_confirm_steps_arg,
@@ -405,6 +444,7 @@ def generate_launch_description():
             grasp_min_motion_rad_arg,
             enable_gripper_arg,
             max_joint_speed_arg,
+            max_motion_from_start_arg,
             max_delta_mm_arg,
             max_delta_deg_arg,
             max_cartesian_speed_arg,

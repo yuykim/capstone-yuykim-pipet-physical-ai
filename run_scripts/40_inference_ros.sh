@@ -16,7 +16,7 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 MODEL_PATH="${1:-}"
 INDY_IP="${2:-192.168.1.10}"
-MARK7_PORT="${3:-/dev/ttyACM0}"
+MARK7_PORT="${3:-/dev/serial/by-id/usb-Arduino_LLC_Arduino_Micro-if00}"
 FK_URDF_PATH="${4:-}"
 STATE_TARGET_DIM="${5:-0}"
 

@@ -129,6 +129,7 @@ def generate_launch_description():
         condition=IfCondition(wrist_enabled),
         parameters=[{
             'serial_no': '_844212071939',
+            'initial_reset': True,
             'enable_color': True,
             'enable_depth': False,
             'enable_infra1': False,
@@ -150,6 +151,7 @@ def generate_launch_description():
         condition=IfCondition(overhead_enabled),
         parameters=[{
             'serial_no': '_317222074298',
+            'initial_reset': True,
             'enable_color': True,
             'enable_depth': False,
             'enable_infra1': False,

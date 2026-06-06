@@ -24,6 +24,7 @@ from typing import Any
 import numpy as np
 
 FMT_V2 = "pipet_zmq_v2"
+FMT_V3 = "pipet_zmq_v3"
 
 
 def _send_err(sock: Any, msg: str) -> None:
@@ -72,7 +73,7 @@ def main() -> None:
     ctx = zmq.Context()
     sock = ctx.socket(zmq.REP)
     sock.bind(args.bind)
-    print(f"zmq_act_server listening {args.bind} (protocol {FMT_V2})", flush=True)
+    print(f"zmq_act_server listening {args.bind} (protocol {FMT_V3})", flush=True)
 
     while True:
         try:
@@ -92,8 +93,8 @@ def main() -> None:
             _send_err(sock, "legacy pickle obs deprecated; update inference_node")
             continue
 
-        if len(parts) not in (4, 6):
-            _send_err(sock, f"expected 4 or 6 multipart frames, got {len(parts)}")
+        if len(parts) < 3:
+            _send_err(sock, f"expected at least 3 multipart frames, got {len(parts)}")
             continue
 
         try:
@@ -102,11 +103,66 @@ def main() -> None:
             _send_err(sock, f"bad json header: {e}")
             continue
 
-        if hdr.get("fmt") != FMT_V2:
+        fmt = hdr.get("fmt")
+        if fmt not in (FMT_V2, FMT_V3):
             _send_err(sock, f"unknown fmt {hdr.get('fmt')!r}")
             continue
 
         try:
+            if fmt == FMT_V3:
+                ss = tuple(int(x) for x in hdr["state_shape"])
+                image_specs = hdr.get("images", [])
+                if not image_specs:
+                    _send_err(sock, "v3 request has no camera images")
+                    continue
+                if len(parts) != 2 + len(image_specs):
+                    _send_err(
+                        sock,
+                        f"expected {2 + len(image_specs)} multipart frames, got {len(parts)}",
+                    )
+                    continue
+                n_state = int(np.prod(ss, dtype=np.int64)) * 4
+                if len(parts[1]) != n_state:
+                    _send_err(sock, f"byte len mismatch state {len(parts[1])}!={n_state}")
+                    continue
+
+                obs = {
+                    "observation.state": np.frombuffer(
+                        parts[1], dtype=np.float32
+                    ).reshape(ss).copy()
+                }
+                seen_keys = set()
+                for index, spec in enumerate(image_specs, start=2):
+                    key = str(spec["key"])
+                    if key in seen_keys:
+                        _send_err(sock, f"duplicate image key {key!r}")
+                        break
+                    seen_keys.add(key)
+                    shape = tuple(int(x) for x in spec["shape"])
+                    expected = int(np.prod(shape, dtype=np.int64))
+                    if len(parts[index]) != expected:
+                        _send_err(
+                            sock,
+                            f"byte len mismatch {key} {len(parts[index])}!={expected}",
+                        )
+                        break
+                    obs[key] = np.frombuffer(
+                        parts[index], dtype=np.uint8
+                    ).reshape(shape).copy()
+                else:
+                    action = backend.predict(obs)
+                    a = np.ascontiguousarray(action, dtype=np.float32).reshape(-1)
+                    if a.size != 7:
+                        _send_err(sock, f"bad action dim {a.size}")
+                        continue
+                    sock.send_multipart(
+                        [json.dumps({"ok": True}).encode("utf-8"), a.tobytes()]
+                    )
+                continue
+
+            if len(parts) not in (4, 6):
+                _send_err(sock, f"v2 expected 4 or 6 multipart frames, got {len(parts)}")
+                continue
             ss = tuple(int(x) for x in hdr["state_shape"])
             fs = tuple(int(x) for x in hdr["front_shape"])
             os_ = tuple(int(x) for x in hdr["over_shape"])

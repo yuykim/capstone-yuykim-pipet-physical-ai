@@ -2282,3 +2282,31 @@ ros2 run pipet_system_teleop xbox_servo_node \
 - backend 스크립트는 Mark7의 안정적인 `/dev/serial/by-id/` 링크를 우선하고,
   링크가 없으면 `/dev/ttyACM*`를 탐색한다.
 - 현재 기본 구성은 Indy7 `192.168.1.10`, Mark7, overhead RGB 카메라다.
+
+### 최신 overhead ACT 모델 추론 준비
+
+- `act_overhead_nodepth_cosine/checkpoints/060000` 모델 입력은 overhead RGB
+  `360x480`과 state 20D이며 출력은 `delta_q(6) + gripper_action`이다.
+- state 20D를 학습과 동일한 `[q6, dq6, FK ee_pose7, gripper_state1]`로
+  구성하도록 추론 노드를 보완했다.
+- 추론 launch에 `camera_setup`과 `use_depth`를 추가해 현재 연결된 overhead
+  RGB 한 대만으로 동기화할 수 있게 했다.
+- ZMQ protocol은 모델에 필요한 image observation만 key와 함께 전송하도록
+  v3로 확장했다.
+- RealSense가 profile open 후에도 `Frames didn't arrived within 5 seconds`를
+  반복하는 경우가 있어, 수집과 추론 launch에서 `initial_reset=true`로
+  카메라를 시작하도록 했다.
+- `dry_run=true`, `autonomy_enabled=false`, `enable_gripper=false`로 먼저
+  검증했으며 state `(20,)`, overhead RGB `(360, 480, 3)`, FK ee pose 입력과
+  7D 모델 출력이 정상임을 확인했다.
+- 2026-06-06 첫 실제 Joint 추론은 그리퍼를 끈 상태에서
+  `max_delta_rad=0.002`, `max_joint_speed_rad_s=0.02`로 제한해 수행했다.
+  Indy7은 joint absolute teleop mode 6에 진입했고 모델 명령으로 움직였으며,
+  종료 직전 시작 자세 기준 관절 이동 norm은 약 `0.226 rad`였다. 모델의
+  gripper action은 계속 hold(0)였고 실제 그리퍼 서비스도 비활성 상태였다.
+- 사람의 `Ctrl+C`에만 의존하지 않도록 `max_motion_from_start_rad`를 추가했다.
+  현재 또는 다음 Joint 목표가 시작 자세 기준 한계를 넘으면 autonomy를
+  즉시 끄고 로봇과 그리퍼 명령을 중단한다. launch 기본값은 `0.25 rad`이며,
+  초기 제한 시험은 더 작은 값(예: `0.05`)을 명시한다.
+- 이번 검증은 명령 경로와 제한된 관절 이동 확인까지이며, 작업 성공 여부와
+  궤적의 시각적 적합성은 별도로 확인해야 한다.
