@@ -2204,3 +2204,9 @@ sudo usermod -aG dialout "$USER"
     `[x_mm, y_mm, z_mm, rx_deg, ry_deg, rz_deg]`를 20Hz로 발행.
 - 메시지 길이와 현재 teleop 모드를 검사해 다른 모드의 명령이 우발적으로
   실행되지 않게 했다.
+
+### Xbox LB/RB Rz 회전 제거
+
+- 단독 `LB/RB` 입력에 연결돼 있던 Indy7 `rz` 회전 명령을 제거했다.
+- `LB/RB`는 단독으로 로봇 이동 명령을 만들지 않는다.
+- 기존 `BACK+LB/RB` 속도 조절 조합은 유지했다.

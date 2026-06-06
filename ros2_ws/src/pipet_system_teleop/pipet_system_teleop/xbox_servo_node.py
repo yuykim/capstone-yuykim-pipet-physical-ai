@@ -344,7 +344,7 @@ class XboxServoNode(Node):
         print('  PYGAME XBOX TELEOP - control_indy7 style')
         print('=' * 72)
         print('  Move:       D-pad=x/y   LT/RT=z -/+')
-        print('  Rotate:     Right stick=rx/ry   LB/RB=rz +/-')
+        print('  Rotate:     Right stick=rx/ry')
         print('  Speed:      BACK+LB=slower   BACK+RB=faster')
         print('  Gripper:    A=grasp  B=open  X=press  Y=release')
         print('  Recording:  START=start/label stop, then A=success B=fail X=discard')
@@ -797,19 +797,13 @@ class XboxServoNode(Node):
         right_y = self._axis(4)
         rt = self._trigger(5)
 
-        rz = 0.0
-        if self._button(BTN_LB):
-            rz += 1.0
-        if self._button(BTN_RB):
-            rz -= 1.0
-
         deltas = [
             dpad_y * self.linear_step,
             -dpad_x * self.linear_step,
             (rt - lt) * self.linear_step,
             -right_y * self.angular_step,
             -right_x * self.angular_step,
-            rz * self.angular_step,
+            0.0,
         ]
 
         if not any(deltas):
@@ -865,7 +859,7 @@ class XboxServoNode(Node):
             f'recording: {"YES" if self.is_recording else "NO"}',
             f'last gripper: {gripper_name}',
             f'workflow: {self.workflow_status}',
-            'Move D-pad + LT/RT | Rotate right stick + LB/RB',
+            'Move D-pad + LT/RT | Rotate right stick',
             'Speed BACK+LB slower | BACK+RB faster',
             'Gripper A=grasp B=open X=press Y=release',
             'START=start/stop, then A/B/X label | BACK=stop | BACK+A/B/Y=recover/zero/home',
